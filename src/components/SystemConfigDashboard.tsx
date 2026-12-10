@@ -4,6 +4,13 @@ import { useState, useEffect, useCallback } from "react";
 import { Loader2, Plus, Trash2, ChevronLeft, ChevronRight, Settings, MoreVertical, Search } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import { esaveFetch, extractESaveError } from "@/lib/esaveApi";
+
+const KNOWN_SYSTEM_CONFIG_KEYS = [
+  "GL_ACCOUNT_NUMBER",
+  "PAYOUT_MIN_AMOUNT",
+  "PAYOUT_MAX_AMOUNT",
+];
 
 export interface SystemConfigDto {
   id: string;
@@ -38,6 +45,7 @@ export default function SystemConfigDashboard() {
   
   // Modal states
   const [isFormOpen, setIsFormOpen] = useState(false);
+  const [editingConfig, setEditingConfig] = useState<SystemConfigDto | null>(null);
   
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
   const [configToDelete, setConfigToDelete] = useState<SystemConfigDto | null>(null);
@@ -61,22 +69,6 @@ export default function SystemConfigDashboard() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formError, setFormError] = useState("");
 
-  const getHeaders = () => {
-    const token = localStorage.getItem("esave_token");
-    return {
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${token}`,
-      "x-device-id": process.env.NEXT_PUBLIC_ESAVE_DEVICE || "web",
-    };
-  };
-
-  const getApiUrl = (path: string) => {
-    const base = process.env.NEXT_PUBLIC_ESAVE_BASE || "";
-    const cleanBase = base.replace(/\/$/, "");
-    const cleanPath = path.replace(/^\//, "");
-    return `${cleanBase}/${cleanPath}`;
-  };
-
   const fetchConfigs = useCallback(async (currentPage: number) => {
     setIsLoading(true);
     setErrorMsg("");
@@ -84,23 +76,27 @@ export default function SystemConfigDashboard() {
       const queryParams = new URLSearchParams();
       queryParams.append("page", currentPage.toString());
       queryParams.append("pageSize", pageSize.toString());
-      queryParams.append("sortBy", "key:asc");
-      
+      queryParams.append("sortBy", "key");
+      queryParams.append("sortDir", "ASC");
+
       if (searchQuery.trim()) {
         queryParams.append("search", searchQuery.trim());
       }
 
-      const url = getApiUrl(`/v1/system-configs?${queryParams.toString()}`);
-      const res = await fetch(url, { headers: getHeaders(), cache: "no-store" });
+      const res = await esaveFetch(`/v1/system-configs?${queryParams.toString()}`);
 
       if (res.status === 401) {
-        localStorage.removeItem("esave_token");
-        window.location.href = "/dashboard/workflow";
         return;
       }
 
-      const responseJson = await res.json();
-      if (!res.ok) throw new Error(responseJson.message || responseJson.description || "Failed to fetch configs");
+      const responseJson = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          res.status === 403
+            ? "Access denied: you do not have the System Config scope."
+            : extractESaveError(responseJson, "Failed to fetch configs")
+        );
+      }
 
       const payload: PageDto<SystemConfigDto> = responseJson.data;
       setConfigs(payload.data || []);
@@ -126,13 +122,25 @@ export default function SystemConfigDashboard() {
   };
 
   const handleOpenAdd = () => {
+    setEditingConfig(null);
     setFormData({ key: "", value: "", description: "" });
     setFormError("");
     setIsFormOpen(true);
   };
 
+  const handleOpenEdit = (config: SystemConfigDto) => {
+    setEditingConfig(config);
+    setFormData({
+      key: config.key,
+      value: config.value,
+      description: config.description || "",
+    });
+    setFormError("");
+    setIsFormOpen(true);
+  };
+
   const handleSaveConfig = async () => {
-    if (!formData.key || !formData.value) {
+    if (!formData.key.trim() || !formData.value.trim()) {
       setFormError("Key and Value are required.");
       return;
     }
@@ -141,21 +149,32 @@ export default function SystemConfigDashboard() {
     setFormError("");
 
     try {
-      const url = getApiUrl(`/v1/system-configs`);
-      const res = await fetch(url, {
+      const payload: Record<string, string> = {
+        key: formData.key.trim(),
+        value: formData.value.trim(),
+      };
+      if (formData.description.trim()) {
+        payload.description = formData.description.trim();
+      }
+
+      // POST /v1/system-configs upserts by key on eSaveBackend
+      const res = await esaveFetch("/v1/system-configs", {
         method: "POST",
-        headers: getHeaders(),
-        body: JSON.stringify(formData)
+        body: JSON.stringify(payload),
       });
 
       if (res.status === 401) {
-        localStorage.removeItem("esave_token");
-        window.location.href = "/dashboard/workflow";
         return;
       }
 
-      const responseJson = await res.json();
-      if (!res.ok) throw new Error(responseJson.message || responseJson.description || "Failed to save config");
+      const responseJson = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          res.status === 403
+            ? "Access denied: you do not have the System Config scope."
+            : extractESaveError(responseJson, "Failed to save config")
+        );
+      }
 
       setIsFormOpen(false);
       fetchConfigs(page);
@@ -168,6 +187,7 @@ export default function SystemConfigDashboard() {
 
   const confirmDelete = (config: SystemConfigDto) => {
     setConfigToDelete(config);
+    setFormError("");
     setIsDeleteOpen(true);
   };
 
@@ -177,19 +197,22 @@ export default function SystemConfigDashboard() {
     setFormError("");
 
     try {
-      const res = await fetch(getApiUrl(`/v1/system-configs/${configToDelete.key}`), {
+      const res = await esaveFetch(`/v1/system-configs/${encodeURIComponent(configToDelete.key)}`, {
         method: "DELETE",
-        headers: getHeaders(),
       });
 
       if (res.status === 401) {
-        localStorage.removeItem("esave_token");
-        window.location.href = "/dashboard/workflow";
         return;
       }
 
-      const responseJson = await res.json();
-      if (!res.ok) throw new Error(responseJson.message || responseJson.description || "Failed to delete config");
+      const responseJson = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          res.status === 403
+            ? "Access denied: you do not have the System Config scope."
+            : extractESaveError(responseJson, "Failed to delete config")
+        );
+      }
 
       setIsDeleteOpen(false);
       fetchConfigs(page);
@@ -293,7 +316,13 @@ export default function SystemConfigDashboard() {
 
                         {openDropdownId === config.id && (
                           <div className="absolute right-0 top-full mt-1 w-32 bg-white rounded-lg shadow-lg border border-gray-100 py-1 z-[60] flex flex-col text-left">
-                            <button 
+                            <button
+                              onClick={() => { setOpenDropdownId(null); handleOpenEdit(config); }}
+                              className="w-full text-left px-4 py-2 text-sm text-gray-700 font-medium hover:bg-gray-50 transition-colors"
+                            >
+                              Edit
+                            </button>
+                            <button
                               onClick={() => { setOpenDropdownId(null); confirmDelete(config); }}
                               className="w-full text-left px-4 py-2 text-sm text-red-600 font-medium hover:bg-red-50 transition-colors"
                             >
@@ -344,7 +373,7 @@ export default function SystemConfigDashboard() {
           <div className="bg-white rounded-xl shadow-2xl max-w-md w-full animate-in fade-in zoom-in-95 duration-200">
             <div className="p-6 border-b border-gray-100">
               <h3 className="text-lg font-bold text-gray-900">
-                Add New Config
+                {editingConfig ? "Edit System Config" : "Add New Config"}
               </h3>
             </div>
             <div className="p-6 space-y-4">
@@ -357,10 +386,17 @@ export default function SystemConfigDashboard() {
               <div>
                 <label className="block text-sm font-semibold text-gray-700 mb-1">Key *</label>
                 <Input 
-                  placeholder="e.g. MINIMUM_BALANCE" 
+                  list="esave-system-config-keys"
+                  placeholder="e.g. GL_ACCOUNT_NUMBER" 
                   value={formData.key} 
+                  disabled={!!editingConfig}
                   onChange={e => setFormData({...formData, key: e.target.value})} 
                 />
+                <datalist id="esave-system-config-keys">
+                  {KNOWN_SYSTEM_CONFIG_KEYS.map((k) => (
+                    <option key={k} value={k} />
+                  ))}
+                </datalist>
               </div>
               <div>
                 <label className="block text-sm font-semibold text-gray-700 mb-1">Value *</label>
@@ -385,7 +421,7 @@ export default function SystemConfigDashboard() {
               </Button>
               <Button onClick={handleSaveConfig} disabled={isSubmitting} className="bg-primary text-white">
                 {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : null}
-                Create Config
+                {editingConfig ? "Save Changes" : "Create Config"}
               </Button>
             </div>
           </div>

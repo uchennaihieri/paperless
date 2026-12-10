@@ -4,6 +4,12 @@ import { useState, useEffect } from "react";
 import { Plus, Edit2, Trash2, Loader2, Search, Percent, AlertCircle } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import { esaveFetch, extractESaveError } from "@/lib/esaveApi";
+
+const SAVINGS_PRODUCTS = [
+  { code: "919", name: "Term-based savings" },
+  { code: "920", name: "Goal-based savings" },
+] as const;
 
 // Interfaces mirroring the backend DTOs
 export interface InterestRatePolicy {
@@ -27,7 +33,6 @@ export interface InterestRatePolicyFormData {
   maxTenor?: number;
   rate: number;
   productCode: string;
-  productName: string;
   description?: string;
 }
 
@@ -50,51 +55,36 @@ export default function InterestRateDashboard() {
     minAmount: 0,
     rate: 0,
     minTenor: 0,
-    productCode: "",
-    productName: "",
+    productCode: "919",
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formError, setFormError] = useState("");
-
-  // Helpers
-  const getHeaders = () => {
-    const token = localStorage.getItem("esave_token");
-    return {
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${token}`,
-      "x-device-id": process.env.NEXT_PUBLIC_ESAVE_DEVICE || "web",
-    };
-  };
-
-  const getApiUrl = (path: string) => {
-    const base = process.env.NEXT_PUBLIC_ESAVE_BASE || "";
-    return `${base}${path}`;
-  };
 
   // Fetch Policies
   const fetchPolicies = async () => {
     setIsLoading(true);
     setErrorMsg("");
     try {
-      const res = await fetch(getApiUrl("/v1/interest-rate-policies"), {
-        headers: getHeaders(),
-        cache: "no-store",
-      });
-      
+      const res = await esaveFetch("/v1/interest-rate-policies");
+
       if (res.status === 401) {
-        localStorage.removeItem("esave_token");
-        window.location.href = "/dashboard/workflow";
         return;
       }
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message || data.error || "Failed to fetch policies");
-      
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          res.status === 403
+            ? "Access denied: you do not have the Rate admin scope."
+            : extractESaveError(data, "Failed to fetch policies")
+        );
+      }
+
       // The backend wraps the paginated response in data.data
       const payloadData = data.data;
-      const fetchedPolicies = Array.isArray(payloadData) 
-        ? payloadData 
-        : Array.isArray(payloadData?.data) 
-          ? payloadData.data 
+      const fetchedPolicies = Array.isArray(payloadData)
+        ? payloadData
+        : Array.isArray(payloadData?.data)
+          ? payloadData.data
           : payloadData?.items || [];
       setPolicies(fetchedPolicies);
     } catch (err: any) {
@@ -115,8 +105,8 @@ export default function InterestRateDashboard() {
       minAmount: 0,
       rate: 0,
       minTenor: 0,
-      productCode: "",
-      productName: "",
+      productCode: "919",
+      description: "",
     });
     setFormError("");
     setIsModalOpen(true);
@@ -130,8 +120,7 @@ export default function InterestRateDashboard() {
       rate: policy.rate,
       minTenor: policy.minTenor,
       maxTenor: policy.maxTenor,
-      productCode: policy.productCode || "",
-      productName: policy.productName || "",
+      productCode: policy.productCode || "919",
       description: policy.description || "",
     });
     setFormError("");
@@ -148,34 +137,55 @@ export default function InterestRateDashboard() {
     e.preventDefault();
     setIsSubmitting(true);
     setFormError("");
-    
-    // Clean up empty optional numbers
-    const payload: any = { ...formData };
-    if (!payload.maxAmount) delete payload.maxAmount;
-    if (!payload.maxTenor) delete payload.maxTenor;
+
+    if (formData.maxTenor !== undefined && formData.maxTenor < 30) {
+      setFormError("Max Tenor must be at least 30 days (or left blank).");
+      setIsSubmitting(false);
+      return;
+    }
+
+    // Build payload matching CreateInterestRatePolicyDto (productName is derived server-side)
+    const payload: Record<string, any> = {
+      productCode: formData.productCode,
+      minAmount: formData.minAmount,
+      rate: formData.rate,
+      minTenor: formData.minTenor,
+    };
+    if (formData.maxAmount !== undefined && formData.maxAmount > 0) {
+      payload.maxAmount = formData.maxAmount;
+    }
+    if (formData.maxTenor !== undefined && formData.maxTenor >= 30) {
+      payload.maxTenor = formData.maxTenor;
+    }
+    if (formData.description?.trim()) {
+      payload.description = formData.description.trim();
+    }
 
     try {
-      const url = editingPolicy 
-        ? getApiUrl(`/v1/interest-rate-policies/${editingPolicy.id}`)
-        : getApiUrl("/v1/interest-rate-policies");
-      
+      const path = editingPolicy
+        ? `/v1/interest-rate-policies/${editingPolicy.id}`
+        : "/v1/interest-rate-policies";
+
       const method = editingPolicy ? "PATCH" : "POST";
-      
-      const res = await fetch(url, {
+
+      const res = await esaveFetch(path, {
         method,
-        headers: getHeaders(),
         body: JSON.stringify(payload),
       });
 
       if (res.status === 401) {
-        localStorage.removeItem("esave_token");
-        window.location.href = "/dashboard/workflow";
         return;
       }
-      
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message || data.error || "Failed to save policy");
-      
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          res.status === 403
+            ? "Access denied: you do not have the Rate admin scope."
+            : extractESaveError(data, "Failed to save policy")
+        );
+      }
+
       setIsModalOpen(false);
       fetchPolicies();
     } catch (err: any) {
@@ -190,19 +200,20 @@ export default function InterestRateDashboard() {
     if (!deletingPolicy) return;
     setIsSubmitting(true);
     try {
-      const res = await fetch(getApiUrl(`/v1/interest-rate-policies/${deletingPolicy.id}`), {
+      const res = await esaveFetch(`/v1/interest-rate-policies/${deletingPolicy.id}`, {
         method: "DELETE",
-        headers: getHeaders(),
       });
-      
+
       if (res.status === 401) {
-        localStorage.removeItem("esave_token");
-        window.location.href = "/dashboard/workflow";
         return;
       }
       if (!res.ok) {
-        const data = await res.json();
-        throw new Error(data.message || data.error || "Failed to delete policy");
+        const data = await res.json().catch(() => ({}));
+        throw new Error(
+          res.status === 403
+            ? "Access denied: you do not have the Rate admin scope."
+            : extractESaveError(data, "Failed to delete policy")
+        );
       }
       setIsDeleteModalOpen(false);
       fetchPolicies();
@@ -213,10 +224,16 @@ export default function InterestRateDashboard() {
     }
   };
 
-  const filteredPolicies = policies.filter(p => 
-    p.description?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    p.rate.toString().includes(searchQuery)
-  );
+  const filteredPolicies = policies.filter((p) => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      p.description?.toLowerCase().includes(q) ||
+      p.productName?.toLowerCase().includes(q) ||
+      p.productCode?.toLowerCase().includes(q) ||
+      p.rate.toString().includes(q)
+    );
+  });
 
   return (
     <div className="space-y-6">
@@ -353,59 +370,55 @@ export default function InterestRateDashboard() {
                 <label className="block text-sm font-semibold text-gray-700 mb-1.5">Interest Rate (%) *</label>
                 <div className="relative">
                   <Percent className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-                  <Input 
-                    type="number" 
+                  <Input
+                    type="number"
                     step="0.01"
                     min="0"
                     required
-                    value={formData.rate || ""}
-                    onChange={(e) => setFormData({...formData, rate: parseFloat(e.target.value) || 0})}
+                    value={formData.rate}
+                    onChange={(e) => setFormData({ ...formData, rate: e.target.value === "" ? 0 : parseFloat(e.target.value) })}
                     className="pl-9"
                     placeholder="e.g. 5.5"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-sm font-semibold text-gray-700 mb-1.5">Product Name *</label>
-                  <Input 
-                    required
-                    value={formData.productName || ""}
-                    onChange={(e) => setFormData({...formData, productName: e.target.value})}
-                    placeholder="e.g. Term-based savings"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-semibold text-gray-700 mb-1.5">Product Code *</label>
-                  <Input 
-                    required
-                    value={formData.productCode || ""}
-                    onChange={(e) => setFormData({...formData, productCode: e.target.value})}
-                    placeholder="e.g. 919"
-                  />
-                </div>
+              <div>
+                <label className="block text-sm font-semibold text-gray-700 mb-1.5">Savings Product *</label>
+                <select
+                  required
+                  value={formData.productCode}
+                  onChange={(e) => setFormData({ ...formData, productCode: e.target.value })}
+                  className="w-full h-10 rounded-md border border-gray-200 bg-white px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                >
+                  {SAVINGS_PRODUCTS.map((prod) => (
+                    <option key={prod.code} value={prod.code}>
+                      {prod.name} ({prod.code})
+                    </option>
+                  ))}
+                </select>
+                <p className="text-xs text-gray-400 mt-1">Product name is derived automatically from the product code.</p>
               </div>
 
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-sm font-semibold text-gray-700 mb-1.5">Min Amount (₦) *</label>
-                  <Input 
-                    type="number" 
+                  <Input
+                    type="number"
                     min="0"
                     required
-                    value={formData.minAmount || ""}
-                    onChange={(e) => setFormData({...formData, minAmount: parseFloat(e.target.value) || 0})}
+                    value={formData.minAmount}
+                    onChange={(e) => setFormData({ ...formData, minAmount: e.target.value === "" ? 0 : parseFloat(e.target.value) })}
                     placeholder="e.g. 1000"
                   />
                 </div>
                 <div>
                   <label className="block text-sm font-semibold text-gray-700 mb-1.5">Max Amount (₦)</label>
-                  <Input 
-                    type="number" 
-                    min="0"
-                    value={formData.maxAmount || ""}
-                    onChange={(e) => setFormData({...formData, maxAmount: e.target.value ? parseFloat(e.target.value) : undefined})}
+                  <Input
+                    type="number"
+                    min="1"
+                    value={formData.maxAmount ?? ""}
+                    onChange={(e) => setFormData({ ...formData, maxAmount: e.target.value ? parseFloat(e.target.value) : undefined })}
                     placeholder="Optional limit"
                   />
                 </div>
@@ -414,23 +427,23 @@ export default function InterestRateDashboard() {
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-sm font-semibold text-gray-700 mb-1.5">Min Tenor (Days) *</label>
-                  <Input 
-                    type="number" 
+                  <Input
+                    type="number"
                     min="0"
                     required
-                    value={formData.minTenor || ""}
-                    onChange={(e) => setFormData({...formData, minTenor: parseInt(e.target.value) || 0})}
+                    value={formData.minTenor}
+                    onChange={(e) => setFormData({ ...formData, minTenor: e.target.value === "" ? 0 : parseInt(e.target.value, 10) })}
                     placeholder="e.g. 30"
                   />
                 </div>
                 <div>
                   <label className="block text-sm font-semibold text-gray-700 mb-1.5">Max Tenor (Days)</label>
-                  <Input 
-                    type="number" 
-                    min="0"
-                    value={formData.maxTenor || ""}
-                    onChange={(e) => setFormData({...formData, maxTenor: e.target.value ? parseInt(e.target.value) : undefined})}
-                    placeholder="Optional limit"
+                  <Input
+                    type="number"
+                    min="30"
+                    value={formData.maxTenor ?? ""}
+                    onChange={(e) => setFormData({ ...formData, maxTenor: e.target.value ? parseInt(e.target.value, 10) : undefined })}
+                    placeholder="Optional (min 30)"
                   />
                 </div>
               </div>

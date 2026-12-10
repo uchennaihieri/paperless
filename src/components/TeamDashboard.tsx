@@ -1,9 +1,16 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { Loader2, Plus, ShieldCheck, Users, Unlock, MoreVertical, Edit2, Trash2 } from "lucide-react";
+import { Loader2, Plus, ShieldCheck, Users, Unlock, Edit2, Trash2, Search, ChevronLeft, ChevronRight } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import {
+  ESAVE_ADMIN_SCOPES,
+  ESAVE_SCOPE_LABELS,
+  ESaveAdminScope,
+  esaveFetch,
+  extractESaveError,
+} from "@/lib/esaveApi";
 
 export interface AdminUserSummaryDto {
   id: string;
@@ -12,66 +19,40 @@ export interface AdminUserSummaryDto {
   middleName: string | null;
   lastName: string | null;
   role: string;
+  scopes: ESaveAdminScope[];
   phoneVerified: boolean;
   locked: boolean;
   createdAt: string;
 }
 
-export interface PageDto<T> {
-  data: T[];
-  total: number;
-  page: number;
-  pageSize: number;
-  hasNext: boolean;
-}
-
-const ALL_SCOPES = [
-  "Health",
-  "Audit",
-  "Rate",
-  "Team",
-  "Bank Management",
-  "Payout",
-  "Reconciliation"
-];
-
 export default function TeamDashboard() {
   const [admins, setAdmins] = useState<AdminUserSummaryDto[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
-  
+
   // Pagination
   const [page, setPage] = useState(1);
   const pageSize = 100;
   const [hasNext, setHasNext] = useState(false);
   const [total, setTotal] = useState(0);
-  
+
   // Search state
   const [searchQuery, setSearchQuery] = useState("");
-  
+
   // Modal states
   const [isFormOpen, setIsFormOpen] = useState(false);
-  const [editingAdminPhone, setEditingAdminPhone] = useState<string | null>(null);
-  
+  const [editingAdmin, setEditingAdmin] = useState<AdminUserSummaryDto | null>(null);
+
   // Unlock Modal
   const [isUnlockModalOpen, setIsUnlockModalOpen] = useState(false);
   const [unlockPhone, setUnlockPhone] = useState("");
   const [isUnlocking, setIsUnlocking] = useState(false);
   const [unlockMessage, setUnlockMessage] = useState({ type: "", text: "" });
 
-  // Dropdown state for actions kebab menu
-  const [openDropdownId, setOpenDropdownId] = useState<string | null>(null);
-
-  useEffect(() => {
-    const handleClickOutside = () => setOpenDropdownId(null);
-    document.addEventListener("click", handleClickOutside);
-    return () => document.removeEventListener("click", handleClickOutside);
-  }, []);
-  
   // Form State
   const [formData, setFormData] = useState<{
     phone: string;
-    scopes: string[];
+    scopes: ESaveAdminScope[];
   }>({
     phone: "",
     scopes: [],
@@ -80,30 +61,6 @@ export default function TeamDashboard() {
   const [formError, setFormError] = useState("");
   const [formSuccess, setFormSuccess] = useState("");
 
-  const getESaveHeaders = () => {
-    const token = localStorage.getItem("esave_token");
-    return {
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${token}`,
-      "x-device-id": process.env.NEXT_PUBLIC_ESAVE_DEVICE || "web",
-    };
-  };
-
-  const getESaveApiUrl = (path: string) => {
-    const base = process.env.NEXT_PUBLIC_ESAVE_BASE || "";
-    const cleanBase = base.replace(/\/$/, "");
-    const cleanPath = path.replace(/^\//, "");
-    return `${cleanBase}/${cleanPath}`;
-  };
-
-  const getPaperlessApiUrl = (path: string) => {
-    // Standard paperless API
-    const base = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api/v1";
-    const cleanBase = base.replace(/\/$/, "");
-    const cleanPath = path.replace(/^\//, "");
-    return `${cleanBase}/${cleanPath}`;
-  };
-
   const fetchAdmins = useCallback(async (currentPage: number) => {
     setIsLoading(true);
     setErrorMsg("");
@@ -111,26 +68,26 @@ export default function TeamDashboard() {
       const queryParams = new URLSearchParams();
       queryParams.append("page", currentPage.toString());
       queryParams.append("pageSize", pageSize.toString());
-      
+
       if (searchQuery.trim()) {
         queryParams.append("search", searchQuery.trim());
       }
 
-      const res = await fetch(getESaveApiUrl(`/v1/admin/users/admins?${queryParams.toString()}`), {
-        headers: getESaveHeaders(),
-      });
+      const res = await esaveFetch(`/v1/admin/users/admins?${queryParams.toString()}`);
 
+      if (res.status === 401) return;
+
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        if (res.status === 401) {
-          window.location.href = "/dashboard/workflow";
-          return;
-        }
-        throw new Error(`Failed to load admins (${res.status})`);
+        throw new Error(
+          res.status === 403
+            ? "Access denied: you do not have the Team admin scope."
+            : extractESaveError(json, `Failed to load admins (${res.status})`)
+        );
       }
 
-      const json = await res.json();
       const responseData = json.data || json;
-      
+
       setAdmins(Array.isArray(responseData.data) ? responseData.data : []);
       setTotal(responseData.total || 0);
       setHasNext(responseData.hasNext || false);
@@ -145,8 +102,16 @@ export default function TeamDashboard() {
     fetchAdmins(page);
   }, [fetchAdmins, page]);
 
+  const handleSearch = () => {
+    if (page === 1) {
+      fetchAdmins(1);
+    } else {
+      setPage(1);
+    }
+  };
+
   const handleOpenCreate = () => {
-    setEditingAdminPhone(null);
+    setEditingAdmin(null);
     setFormData({
       phone: "",
       scopes: [],
@@ -156,25 +121,15 @@ export default function TeamDashboard() {
     setIsFormOpen(true);
   };
 
-  const handleEdit = async (phone: string) => {
-    setEditingAdminPhone(phone);
-    setFormData({ phone, scopes: [] }); // default to empty until fetched
+  const handleEdit = (admin: AdminUserSummaryDto) => {
+    setEditingAdmin(admin);
+    setFormData({
+      phone: admin.phone,
+      scopes: Array.isArray(admin.scopes) ? [...admin.scopes] : [],
+    });
     setFormError("");
     setFormSuccess("");
     setIsFormOpen(true);
-
-    try {
-      const sessionToken = localStorage.getItem("token") || ""; 
-      const res = await fetch(getPaperlessApiUrl(`/esave-scopes/${encodeURIComponent(phone)}`), {
-        headers: { "Authorization": `Bearer ${sessionToken}` }
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setFormData(prev => ({ ...prev, scopes: data.scopes || [] }));
-      }
-    } catch (err) {
-      console.error("Failed to fetch current scopes", err);
-    }
   };
 
   const handleDelete = async (phone: string) => {
@@ -183,27 +138,18 @@ export default function TeamDashboard() {
     }
 
     try {
-      const res = await fetch(getESaveApiUrl(`/v1/admin/users/admins`), {
+      // POST /v1/admin/users/admins with only { phone } toggles an existing admin back to CUSTOMER and clears scopes
+      const res = await esaveFetch("/v1/admin/users/admins", {
         method: "POST",
-        headers: getESaveHeaders(),
         body: JSON.stringify({ phone }),
       });
 
-      if (!res.ok) {
-        const data = await res.json().catch(() => null);
-        throw new Error(data?.message || "Failed to remove admin");
-      }
+      if (res.status === 401) return;
 
-      // Also clear scopes in FINCALite just in case, though they are demoted.
-      const sessionToken = localStorage.getItem("token") || ""; 
-      await fetch(getPaperlessApiUrl(`/esave-scopes`), {
-        method: "PUT",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${sessionToken}`
-        },
-        body: JSON.stringify({ phone, scopes: [] }),
-      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(extractESaveError(data, "Failed to remove admin"));
+      }
 
       fetchAdmins(page);
     } catch (err: any) {
@@ -217,21 +163,22 @@ export default function TeamDashboard() {
     setUnlockMessage({ type: "", text: "" });
 
     try {
-      const res = await fetch(getESaveApiUrl(`/v1/admin/users/unlock`), {
+      const res = await esaveFetch("/v1/admin/users/unlock", {
         method: "POST",
-        headers: getESaveHeaders(),
-        body: JSON.stringify({ phone: unlockPhone }),
+        body: JSON.stringify({ phone: unlockPhone.trim() }),
       });
+      if (res.status === 401) return;
+
       const data = await res.json().catch(() => null);
-      if (!res.ok) throw new Error(data?.message || "Failed to unlock user");
-      
+      if (!res.ok) throw new Error(extractESaveError(data, "Failed to unlock user"));
+
       setUnlockMessage({ type: "success", text: "User unlocked successfully." });
       setTimeout(() => {
         setIsUnlockModalOpen(false);
         setUnlockPhone("");
         setUnlockMessage({ type: "", text: "" });
         fetchAdmins(page);
-      }, 2000);
+      }, 1500);
     } catch (err: any) {
       setUnlockMessage({ type: "error", text: err.message });
     } finally {
@@ -239,14 +186,13 @@ export default function TeamDashboard() {
     }
   };
 
-  const handleToggleScope = (scope: string) => {
-    setFormData(prev => {
+  const handleToggleScope = (scope: ESaveAdminScope) => {
+    setFormData((prev) => {
       const current = prev.scopes;
       if (current.includes(scope)) {
-        return { ...prev, scopes: current.filter(s => s !== scope) };
-      } else {
-        return { ...prev, scopes: [...current, scope] };
+        return { ...prev, scopes: current.filter((s) => s !== scope) };
       }
+      return { ...prev, scopes: [...current, scope] };
     });
   };
 
@@ -257,52 +203,58 @@ export default function TeamDashboard() {
     setFormSuccess("");
 
     try {
-      if (!formData.phone) {
+      if (!editingAdmin && !formData.phone.trim()) {
         throw new Error("Phone number is required");
       }
 
-      // Step 1: Promote in eSave
-      const esaveRes = await fetch(getESaveApiUrl(`/v1/admin/users/admins`), {
-        method: "POST",
-        headers: getESaveHeaders(),
-        body: JSON.stringify({ phone: formData.phone }),
-      });
-
-      if (!esaveRes.ok) {
-        const errorData = await esaveRes.json().catch(() => null);
-        throw new Error(errorData?.message || `eSave API Error: ${esaveRes.status}`);
+      if (formData.scopes.length === 0) {
+        throw new Error("At least one scope must be selected");
       }
 
-      // Step 2: Save scopes in Paperless
-      const sessionToken = localStorage.getItem("token") || ""; 
-      const paperlessRes = await fetch(getPaperlessApiUrl(`/esave-scopes`), {
-        method: "PUT",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${sessionToken}`
-        },
-        body: JSON.stringify({ 
-          phone: formData.phone,
-          scopes: formData.scopes
-        }),
-      });
+      if (editingAdmin) {
+        // Update scopes on an existing admin via PATCH /v1/admin/users/admins/:id/scopes
+        const res = await esaveFetch(`/v1/admin/users/admins/${editingAdmin.id}/scopes`, {
+          method: "PATCH",
+          body: JSON.stringify({ scopes: formData.scopes }),
+        });
 
-      if (!paperlessRes.ok) {
-        const errorData = await paperlessRes.json().catch(() => null);
-        console.error("Failed to save scopes in FINCALite:", errorData);
-        throw new Error("Admin promoted in eSave, but failed to save navigation scopes in FINCALite.");
+        if (res.status === 401) return;
+
+        const data = await res.json().catch(() => null);
+        if (!res.ok) {
+          throw new Error(extractESaveError(data, `Failed to update scopes (${res.status})`));
+        }
+
+        setFormSuccess(`Updated scopes for ${editingAdmin.phone}.`);
+        fetchAdmins(page);
+      } else {
+        // Promote a verified user to admin with scopes via POST /v1/admin/users/admins
+        const res = await esaveFetch("/v1/admin/users/admins", {
+          method: "POST",
+          body: JSON.stringify({
+            phone: formData.phone.trim(),
+            scopes: formData.scopes,
+          }),
+        });
+
+        if (res.status === 401) return;
+
+        const data = await res.json().catch(() => null);
+        if (!res.ok) {
+          throw new Error(extractESaveError(data, `eSave API Error: ${res.status}`));
+        }
+
+        setFormSuccess(
+          `Admin ${formData.phone.trim()} successfully promoted with ${formData.scopes.length} scope(s).`
+        );
+        setFormData({ phone: "", scopes: [] });
+        fetchAdmins(1);
+        setPage(1);
       }
-
-      setFormSuccess(`Admin ${formData.phone} successfully added with ${formData.scopes.length} scopes.`);
-      setFormData({ phone: "", scopes: [] });
-      
-      fetchAdmins(1);
-      setPage(1);
 
       setTimeout(() => {
         setIsFormOpen(false);
-      }, 2000);
-
+      }, 1200);
     } catch (err: any) {
       setFormError(err.message || "An error occurred");
     } finally {
@@ -321,11 +273,11 @@ export default function TeamDashboard() {
       <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6 flex flex-col sm:flex-row gap-4 justify-between items-start sm:items-center">
         <div>
           <h2 className="text-xl font-bold text-gray-900">Team Management</h2>
-          <p className="text-sm text-gray-500 mt-1">Manage admin access and navigation scopes.</p>
+          <p className="text-sm text-gray-500 mt-1">Manage E-Save admin access and scopes.</p>
         </div>
         <div className="flex items-center gap-3">
-          <Button 
-            onClick={() => setIsUnlockModalOpen(true)} 
+          <Button
+            onClick={() => setIsUnlockModalOpen(true)}
             variant="outline"
             className="gap-2 shadow-sm shrink-0 text-orange-600 border-orange-200 hover:bg-orange-50 hover:text-orange-700"
           >
@@ -341,7 +293,22 @@ export default function TeamDashboard() {
 
       <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
         <div className="p-4 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-gray-50/50">
-          <div className="text-sm font-medium text-gray-600">
+          <div className="flex items-center gap-3 w-full sm:w-auto">
+            <div className="relative w-full sm:w-72">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+              <Input
+                placeholder="Search by phone or name..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && handleSearch()}
+                className="pl-9 bg-white border-gray-200 focus-visible:ring-primary/20"
+              />
+            </div>
+            <Button onClick={handleSearch} className="bg-primary text-white hover:bg-primary/90 px-4">
+              Search
+            </Button>
+          </div>
+          <div className="text-sm font-medium text-gray-600 bg-white px-3 py-1.5 rounded-md border border-gray-200 shrink-0">
             {total} Total Admins
           </div>
         </div>
@@ -355,7 +322,9 @@ export default function TeamDashboard() {
           ) : errorMsg ? (
             <div className="p-12 text-center text-red-500">
               <p>{errorMsg}</p>
-              <Button onClick={() => fetchAdmins(page)} variant="outline" className="mt-4">Retry</Button>
+              <Button onClick={() => fetchAdmins(page)} variant="outline" className="mt-4">
+                Retry
+              </Button>
             </div>
           ) : admins.length === 0 ? (
             <div className="p-12 text-center text-gray-500">
@@ -368,7 +337,7 @@ export default function TeamDashboard() {
                 <tr>
                   <th className="px-6 py-4 font-semibold">Name</th>
                   <th className="px-6 py-4 font-semibold">Phone</th>
-                  <th className="px-6 py-4 font-semibold">Role</th>
+                  <th className="px-6 py-4 font-semibold">Scopes</th>
                   <th className="px-6 py-4 font-semibold">Status</th>
                   <th className="px-6 py-4 font-semibold">Created At</th>
                   <th className="px-6 py-4 font-semibold text-right">Actions</th>
@@ -384,9 +353,20 @@ export default function TeamDashboard() {
                       {admin.phone}
                     </td>
                     <td className="px-6 py-4">
-                      <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-800">
-                        {admin.role}
-                      </span>
+                      <div className="flex flex-wrap gap-1.5 max-w-xs">
+                        {Array.isArray(admin.scopes) && admin.scopes.length > 0 ? (
+                          admin.scopes.map((scope) => (
+                            <span
+                              key={scope}
+                              className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-primary/10 text-primary"
+                            >
+                              {ESAVE_SCOPE_LABELS[scope] || scope}
+                            </span>
+                          ))
+                        ) : (
+                          <span className="text-xs text-gray-400 italic">None</span>
+                        )}
+                      </div>
                     </td>
                     <td className="px-6 py-4">
                       {admin.locked ? (
@@ -407,7 +387,7 @@ export default function TeamDashboard() {
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
-                            handleEdit(admin.phone);
+                            handleEdit(admin);
                           }}
                           className="p-1.5 rounded-md hover:bg-blue-50 text-blue-600 transition-colors"
                           title="Edit Scopes"
@@ -432,6 +412,33 @@ export default function TeamDashboard() {
             </table>
           )}
         </div>
+
+        {/* Pagination Footer */}
+        {!isLoading && admins.length > 0 && (page > 1 || hasNext) && (
+          <div className="p-4 border-t border-gray-100 flex items-center justify-between bg-gray-50/50">
+            <div className="text-sm text-gray-500">
+              Showing page <span className="font-bold text-gray-900">{page}</span>
+            </div>
+            <div className="flex gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={page === 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                <ChevronLeft className="w-4 h-4 mr-1" /> Prev
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!hasNext}
+                onClick={() => setPage((p) => p + 1)}
+              >
+                Next <ChevronRight className="w-4 h-4 ml-1" />
+              </Button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Edit/Add Modal */}
@@ -440,13 +447,15 @@ export default function TeamDashboard() {
           <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col max-h-[90vh]">
             <div className="p-6 border-b border-gray-100">
               <h3 className="text-lg font-bold text-gray-900">
-                {editingAdminPhone ? "Edit Admin Scopes" : "Add New Admin"}
+                {editingAdmin ? "Edit Admin Scopes" : "Add New Admin"}
               </h3>
               <p className="text-sm text-gray-500 mt-1">
-                {editingAdminPhone ? "Update the navigation scopes for this admin." : "Enter the phone number and select navigation scopes."}
+                {editingAdmin
+                  ? "Update the enforced E-Save scopes for this admin."
+                  : "Enter the user's phone number and select at least one scope."}
               </p>
             </div>
-            
+
             <form onSubmit={handleSubmit} className="p-6 space-y-6 overflow-y-auto">
               {formError && (
                 <div className="p-3 rounded-md bg-red-50 text-red-600 text-sm font-medium">
@@ -458,54 +467,84 @@ export default function TeamDashboard() {
                   {formSuccess}
                 </div>
               )}
-              
+
               <div>
                 <label className="block text-sm font-semibold text-gray-700 mb-1.5">Phone Number *</label>
-                <Input 
-                  type="text" 
+                <Input
+                  type="text"
                   required
                   value={formData.phone}
-                  onChange={(e) => setFormData({...formData, phone: e.target.value})}
-                  placeholder="e.g. 08012345678"
-                  disabled={isSubmitting || !!editingAdminPhone}
+                  onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
+                  placeholder="e.g. 2348012345678"
+                  disabled={isSubmitting || !!editingAdmin}
                 />
               </div>
 
               <div>
-                <label className="block text-sm font-semibold text-gray-700 mb-3 flex items-center gap-2">
-                  <ShieldCheck className="w-4 h-4 text-primary" />
-                  Navigation Scopes
-                </label>
+                <div className="flex items-center justify-between mb-3">
+                  <label className="text-sm font-semibold text-gray-700 flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-primary" />
+                    Admin Scopes *
+                  </label>
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={() =>
+                      setFormData((prev) => ({
+                        ...prev,
+                        scopes:
+                          prev.scopes.length === ESAVE_ADMIN_SCOPES.length
+                            ? []
+                            : ESAVE_ADMIN_SCOPES.map((s) => s.value),
+                      }))
+                    }
+                    className="text-xs font-medium text-primary hover:underline"
+                  >
+                    {formData.scopes.length === ESAVE_ADMIN_SCOPES.length ? "Clear all" : "Select all"}
+                  </button>
+                </div>
                 <div className="grid grid-cols-2 gap-3 p-4 bg-gray-50 rounded-lg border border-gray-100">
-                  {ALL_SCOPES.map(scope => (
-                    <label key={scope} className="flex items-center gap-2 cursor-pointer group">
-                      <input 
+                  {ESAVE_ADMIN_SCOPES.map((scope) => (
+                    <label key={scope.value} className="flex items-center gap-2 cursor-pointer group">
+                      <input
                         type="checkbox"
                         className="w-4 h-4 rounded border-gray-300 text-primary focus:ring-primary/20 transition-colors"
-                        checked={formData.scopes.includes(scope)}
-                        onChange={() => handleToggleScope(scope)}
+                        checked={formData.scopes.includes(scope.value)}
+                        onChange={() => handleToggleScope(scope.value)}
                         disabled={isSubmitting}
                       />
-                      <span className="text-sm text-gray-700 group-hover:text-gray-900 transition-colors">{scope}</span>
+                      <span className="text-sm text-gray-700 group-hover:text-gray-900 transition-colors">
+                        {scope.label}
+                      </span>
                     </label>
                   ))}
                 </div>
                 <p className="text-xs text-gray-500 mt-2">
-                  Selected paths will be visible in the admin's sidebar.
+                  Scopes are enforced directly by the E-Save backend and control both API access and sidebar visibility.
                 </p>
               </div>
 
               <div className="pt-4 border-t border-gray-100 flex justify-end gap-3">
-                <Button 
-                  type="button" 
-                  variant="outline" 
+                <Button
+                  type="button"
+                  variant="outline"
                   onClick={() => setIsFormOpen(false)}
                   disabled={isSubmitting}
                 >
                   Cancel
                 </Button>
-                <Button type="submit" disabled={isSubmitting} className="min-w-[120px]">
-                  {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : "Save Admin"}
+                <Button
+                  type="submit"
+                  disabled={isSubmitting || formData.scopes.length === 0}
+                  className="min-w-[120px]"
+                >
+                  {isSubmitting ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : editingAdmin ? (
+                    "Update Scopes"
+                  ) : (
+                    "Save Admin"
+                  )}
                 </Button>
               </div>
             </form>
@@ -523,33 +562,39 @@ export default function TeamDashboard() {
                 <h3 className="text-lg font-bold">Unlock User</h3>
               </div>
               <p className="text-sm text-gray-500">
-                Enter the user's phone number to remove their account lock.
+                Enter the user&apos;s phone number to remove their account lock.
               </p>
             </div>
-            
+
             <form onSubmit={handleUnlock} className="p-6 space-y-4">
               {unlockMessage.text && (
-                <div className={`p-3 rounded-md text-sm font-medium ${unlockMessage.type === 'error' ? 'bg-red-50 text-red-600' : 'bg-green-50 text-green-700'}`}>
+                <div
+                  className={`p-3 rounded-md text-sm font-medium ${
+                    unlockMessage.type === "error"
+                      ? "bg-red-50 text-red-600"
+                      : "bg-green-50 text-green-700"
+                  }`}
+                >
                   {unlockMessage.text}
                 </div>
               )}
-              
+
               <div>
                 <label className="block text-sm font-semibold text-gray-700 mb-1.5">Phone Number</label>
-                <Input 
-                  type="text" 
+                <Input
+                  type="text"
                   required
                   value={unlockPhone}
                   onChange={(e) => setUnlockPhone(e.target.value)}
-                  placeholder="e.g. 08012345678"
+                  placeholder="e.g. 2348012345678"
                   disabled={isUnlocking}
                 />
               </div>
 
               <div className="pt-2 flex justify-end gap-3">
-                <Button 
-                  type="button" 
-                  variant="outline" 
+                <Button
+                  type="button"
+                  variant="outline"
                   onClick={() => {
                     setIsUnlockModalOpen(false);
                     setUnlockMessage({ type: "", text: "" });
@@ -559,7 +604,11 @@ export default function TeamDashboard() {
                 >
                   Cancel
                 </Button>
-                <Button type="submit" disabled={isUnlocking} className="bg-orange-600 hover:bg-orange-700 text-white">
+                <Button
+                  type="submit"
+                  disabled={isUnlocking}
+                  className="bg-orange-600 hover:bg-orange-700 text-white"
+                >
                   {isUnlocking ? <Loader2 className="w-4 h-4 animate-spin" /> : "Unlock"}
                 </Button>
               </div>

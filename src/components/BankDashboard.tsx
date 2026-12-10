@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback } from "react";
 import { Loader2, Plus, Edit2, Trash2, CheckCircle2, XCircle, ChevronLeft, ChevronRight, Building2, MoreVertical, Search } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import { esaveFetch, extractESaveError } from "@/lib/esaveApi";
 
 export interface BankDto {
   id: string;
@@ -69,22 +70,6 @@ export default function BankDashboard() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formError, setFormError] = useState("");
 
-  const getHeaders = () => {
-    const token = localStorage.getItem("esave_token");
-    return {
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${token}`,
-      "x-device-id": process.env.NEXT_PUBLIC_ESAVE_DEVICE || "web",
-    };
-  };
-
-  const getApiUrl = (path: string) => {
-    const base = process.env.NEXT_PUBLIC_ESAVE_BASE || "";
-    const cleanBase = base.replace(/\/$/, "");
-    const cleanPath = path.replace(/^\//, "");
-    return `${cleanBase}/${cleanPath}`;
-  };
-
   const fetchBanks = useCallback(async (currentPage: number) => {
     setIsLoading(true);
     setErrorMsg("");
@@ -92,23 +77,21 @@ export default function BankDashboard() {
       const queryParams = new URLSearchParams();
       queryParams.append("page", currentPage.toString());
       queryParams.append("pageSize", pageSize.toString());
-      queryParams.append("sortBy", "name:asc");
+      queryParams.append("sortBy", "name");
+      queryParams.append("sortDir", "ASC");
       
       if (searchQuery.trim()) {
         queryParams.append("search", searchQuery.trim());
       }
 
-      const url = getApiUrl(`/v1/banks?${queryParams.toString()}`);
-      const res = await fetch(url, { headers: getHeaders(), cache: "no-store" });
+      const res = await esaveFetch(`/v1/banks?${queryParams.toString()}`);
 
       if (res.status === 401) {
-        localStorage.removeItem("esave_token");
-        window.location.href = "/dashboard/workflow";
         return;
       }
 
-      const responseJson = await res.json();
-      if (!res.ok) throw new Error(responseJson.message || responseJson.description || "Failed to fetch banks");
+      const responseJson = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractESaveError(responseJson, "Failed to fetch banks"));
 
       const payload: PageDto<BankDto> = responseJson.data;
       setBanks(payload.data || []);
@@ -153,7 +136,7 @@ export default function BankDashboard() {
   };
 
   const handleSaveBank = async () => {
-    if (!formData.name || !formData.code) {
+    if (!formData.name.trim() || !formData.code.trim()) {
       setFormError("Name and Code are required.");
       return;
     }
@@ -162,26 +145,37 @@ export default function BankDashboard() {
     setFormError("");
 
     try {
-      const url = editingBank 
-        ? getApiUrl(`/v1/banks/${editingBank.id}`)
-        : getApiUrl(`/v1/banks`);
-        
+      const path = editingBank
+        ? `/v1/banks/${editingBank.id}`
+        : `/v1/banks`;
+
       const method = editingBank ? "PATCH" : "POST";
 
-      const res = await fetch(url, {
+      // Omit empty optional fields so @IsUrl() / @IsOptional() validators do not reject ""
+      const payload: Record<string, string> = {
+        name: formData.name.trim(),
+        code: formData.code.trim(),
+      };
+      if (formData.iconUrl.trim()) payload.iconUrl = formData.iconUrl.trim();
+      if (formData.longcode.trim()) payload.longcode = formData.longcode.trim();
+
+      const res = await esaveFetch(path, {
         method,
-        headers: getHeaders(),
-        body: JSON.stringify(formData)
+        body: JSON.stringify(payload),
       });
 
       if (res.status === 401) {
-        localStorage.removeItem("esave_token");
-        window.location.href = "/dashboard/workflow";
         return;
       }
 
-      const responseJson = await res.json();
-      if (!res.ok) throw new Error(responseJson.message || responseJson.description || "Failed to save bank");
+      const responseJson = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          res.status === 403
+            ? "Access denied: you do not have the Bank Management scope."
+            : extractESaveError(responseJson, "Failed to save bank")
+        );
+      }
 
       setIsFormOpen(false);
       fetchBanks(page);
@@ -194,6 +188,7 @@ export default function BankDashboard() {
 
   const confirmDelete = (bank: BankDto) => {
     setBankToDelete(bank);
+    setFormError("");
     setIsDeleteOpen(true);
   };
 
@@ -203,19 +198,22 @@ export default function BankDashboard() {
     setFormError("");
 
     try {
-      const res = await fetch(getApiUrl(`/v1/banks/${bankToDelete.id}`), {
+      const res = await esaveFetch(`/v1/banks/${bankToDelete.id}`, {
         method: "DELETE",
-        headers: getHeaders(),
       });
 
       if (res.status === 401) {
-        localStorage.removeItem("esave_token");
-        window.location.href = "/dashboard/workflow";
         return;
       }
 
-      const responseJson = await res.json();
-      if (!res.ok) throw new Error(responseJson.message || responseJson.description || "Failed to delete bank");
+      const responseJson = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          res.status === 403
+            ? "Access denied: you do not have the Bank Management scope."
+            : extractESaveError(responseJson, "Failed to delete bank")
+        );
+      }
 
       setIsDeleteOpen(false);
       fetchBanks(page);

@@ -107,7 +107,7 @@ export default function TeamsClientPage({ users, branches, templates }: { users:
   // Lookup options loaded from DB
   const [roleOptions, setRoleOptions] = useState<string[]>(["Branch Manager", "Teller", "Operations", "Loan Officer", "Customer Service"]);
   const [branchOptions, setBranchOptions] = useState<string[]>(branches);
-  const specialAccessOptions = ["Administrator", "Accountant", "Control"];
+  const specialAccessOptions = ["Administrator", "Accountant", "Control", "E-Save"];
 
   const [userForm, setUserForm] = useState({
     user_name: "", finca_email: "", employee_id: "",

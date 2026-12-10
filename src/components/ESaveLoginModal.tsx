@@ -4,6 +4,13 @@ import { useState } from "react";
 import { X, Loader2, AlertTriangle, Building } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { Input } from "@/components/ui/input";
+import {
+  extractESaveError,
+  getESaveApiUrl,
+  getESaveDeviceHeaders,
+  getESaveFirstRoute,
+  saveESaveSession,
+} from "@/lib/esaveApi";
 
 export function ESaveLoginModal({
   isOpen,
@@ -26,34 +33,54 @@ export function ESaveLoginModal({
     setErrorMsg("");
 
     try {
-      const res = await fetch(`${process.env.NEXT_PUBLIC_ESAVE_BASE}/v1/auth/login`, {
+      const res = await fetch(getESaveApiUrl("/v1/auth/admin/login"), {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "x-device-id": process.env.NEXT_PUBLIC_ESAVE_DEVICE || "web",
+          ...getESaveDeviceHeaders(),
         },
         body: JSON.stringify({ phone: phone.trim(), password }),
       });
-      const responseJson = await res.json();
+      const responseJson = await res.json().catch(() => ({}));
       const responseData = responseJson.data || responseJson;
 
       if (!res.ok || (!responseData?.accessToken && responseJson.success === false)) {
-        setErrorMsg(responseJson.error || responseJson.message || "Invalid credentials");
+        setErrorMsg(extractESaveError(responseJson, "Invalid credentials"));
         setIsLoading(false);
         return;
       }
 
       if (responseData?.user?.role?.toLowerCase() !== "admin") {
-        setErrorMsg("Only the E-Save admin is allowed.");
+        setErrorMsg("Only an E-Save admin is allowed.");
         setIsLoading(false);
         return;
       }
 
-      localStorage.setItem("esave_token", responseData.accessToken);
-      localStorage.setItem("esave_phone", responseData.user?.phone || phone.trim());
+      const scopes: string[] = Array.isArray(responseData?.user?.scopes)
+        ? responseData.user.scopes
+        : [];
+      const firstRoute = getESaveFirstRoute(scopes);
+
+      if (!firstRoute) {
+        setErrorMsg(
+          "Your E-Save admin account has no dashboard scopes assigned. Please contact an E-Save Team admin."
+        );
+        setIsLoading(false);
+        return;
+      }
+
+      saveESaveSession({
+        accessToken: responseData.accessToken,
+        refreshToken: responseData.refreshToken,
+        expiresIn: responseData.expiresIn,
+        user: responseData.user,
+        fallbackPhone: phone.trim(),
+      });
+
+      setPhone("");
+      setPassword("");
       onClose();
-      router.push("/dashboard/esave/health");
-      
+      router.push(firstRoute);
     } catch (err: any) {
       setErrorMsg(err.message || "Failed to connect to E-Save API.");
     } finally {
@@ -69,7 +96,10 @@ export function ESaveLoginModal({
             <Building className="w-5 h-5" />
             <h2 className="font-semibold">Switch to E-Save Dashboard</h2>
           </div>
-          <button onClick={onClose} className="p-1 hover:bg-gray-100 rounded-lg transition-colors text-gray-400">
+          <button
+            onClick={onClose}
+            className="p-1 hover:bg-gray-100 rounded-lg transition-colors text-gray-400"
+          >
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -78,10 +108,10 @@ export function ESaveLoginModal({
           {errorMsg && (
             <div className="p-3 text-sm text-red-600 bg-red-50 border border-red-200 rounded-md flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
-              {errorMsg}
+              <span>{errorMsg}</span>
             </div>
           )}
-          
+
           <div className="space-y-2">
             <label className="text-sm font-medium text-gray-700">Phone Number</label>
             <Input
@@ -108,7 +138,13 @@ export function ESaveLoginModal({
             disabled={isLoading}
             className="w-full mt-4 h-11 bg-primary text-white font-medium rounded-md hover:bg-primary/90 flex items-center justify-center transition-colors disabled:opacity-50"
           >
-            {isLoading ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Authenticating...</> : "Switch Dashboard"}
+            {isLoading ? (
+              <>
+                <Loader2 className="w-4 h-4 mr-2 animate-spin" /> Authenticating...
+              </>
+            ) : (
+              "Switch Dashboard"
+            )}
           </button>
         </form>
       </div>

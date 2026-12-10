@@ -1,8 +1,22 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { Activity, Server, Database, RefreshCw, CheckCircle, XCircle, AlertTriangle, Clock, Loader2 } from "lucide-react";
+import { Activity, Server, Database, RefreshCw, CheckCircle, AlertTriangle, Clock, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { esaveFetch } from "@/lib/esaveApi";
+
+const INITIAL_SERVICES: Array<{ name: string; endpoint: string; icon: any }> = [
+  {
+    name: "E-Save Core Backend",
+    endpoint: "/health",
+    icon: Server,
+  },
+  {
+    name: "FINCA Savings Integration",
+    endpoint: "/health/finca-savings",
+    icon: Database,
+  },
+];
 
 interface HealthCheckDetails {
   status: "up" | "down";
@@ -27,71 +41,39 @@ interface ServiceHealth {
 }
 
 export default function HealthDashboard() {
-  const [services, setServices] = useState<ServiceHealth[]>([
-    {
-      name: "E-Save Core Backend",
-      endpoint: "/health",
-      icon: Server,
+  const [services, setServices] = useState<ServiceHealth[]>(() =>
+    INITIAL_SERVICES.map((s) => ({
+      ...s,
       status: "loading",
       latencyMs: null,
       data: null,
-    },
-    {
-      name: "FINCA Savings Integration",
-      endpoint: "/health/finca-savings",
-      icon: Database,
-      status: "loading",
-      latencyMs: null,
-      data: null,
-    },
-  ]);
+    }))
+  );
 
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
 
-  const getHeaders = () => {
-    const token = localStorage.getItem("esave_token");
-    return {
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${token}`,
-      "x-device-id": process.env.NEXT_PUBLIC_ESAVE_DEVICE || "web",
-    };
-  };
-
-  const getApiUrl = (path: string) => {
-    const base = process.env.NEXT_PUBLIC_ESAVE_BASE || "";
-    // Remove trailing slash from base if present, and remove leading slash from path to prevent double slashes
-    const cleanBase = base.replace(/\/$/, "");
-    const cleanPath = path.replace(/^\//, "");
-    return `${cleanBase}/${cleanPath}`;
-  };
-
   const runDiagnostics = useCallback(async () => {
     setIsRefreshing(true);
-    
+
     const updatedServices = await Promise.all(
-      services.map(async (service) => {
+      INITIAL_SERVICES.map(async (service) => {
         const startTime = performance.now();
         try {
-          const res = await fetch(getApiUrl(service.endpoint), {
-            headers: getHeaders(),
-            cache: "no-store",
-          });
-          
+          const res = await esaveFetch(service.endpoint);
+
           const endTime = performance.now();
           const latencyMs = Math.round(endTime - startTime);
 
           if (res.status === 401) {
-            localStorage.removeItem("esave_token");
-            window.location.href = "/dashboard/workflow";
-            return { ...service, status: "down", latencyMs, errorMessage: "Unauthorized" } as ServiceHealth;
+            return { ...service, status: "down", latencyMs, data: null, errorMessage: "Unauthorized" } as ServiceHealth;
           }
 
           // The backend wraps responses in a generic format, so terminus data is in data.data
-          const responseJson = await res.json();
+          const responseJson = await res.json().catch(() => ({}));
           const payload: TerminusResponse = responseJson.data || responseJson;
-          
+
           return {
             ...service,
             status: payload.status === "ok" ? "up" : "down",
@@ -99,7 +81,6 @@ export default function HealthDashboard() {
             data: payload,
             errorMessage: payload.status === "ok" ? undefined : "Service reported error state",
           } as ServiceHealth;
-
         } catch (err: any) {
           const endTime = performance.now();
           return {
@@ -116,13 +97,12 @@ export default function HealthDashboard() {
     setServices(updatedServices);
     setLastUpdated(new Date());
     setIsRefreshing(false);
-  }, [services]);
+  }, []);
 
   // Initial fetch
   useEffect(() => {
     runDiagnostics();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [runDiagnostics]);
 
   // Auto-refresh interval (5 minutes = 300,000 ms)
   useEffect(() => {

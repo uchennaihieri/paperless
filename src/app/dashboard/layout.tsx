@@ -22,6 +22,15 @@ import { CrmModal } from "@/components/CrmModal";
 import { getProfile } from "@/app/actions/profile";
 import { ESaveLoginModal } from "@/components/ESaveLoginModal";
 import { useRouter } from "next/navigation";
+import {
+  ESaveAdminScope,
+  esaveFetch,
+  getESaveFirstRoute,
+  getESaveScopes,
+  getESaveToken,
+  logoutESave,
+  setESaveScopesStorage,
+} from "@/lib/esaveApi";
 
 const navigation = [
   { name: "Workflow", href: "/dashboard/workflow", icon: LayoutDashboard },
@@ -35,15 +44,20 @@ const navigation = [
   { name: "App Download", href: "/dashboard/app-download", icon: Smartphone },
 ];
 
-const esaveNavigation = [
-  { name: "Health", href: "/dashboard/esave/health", icon: Activity },
-  { name: "Audit", href: "/dashboard/esave/audit", icon: ShieldCheck },
-  { name: "Rate", href: "/dashboard/esave/rate", icon: TrendingUp },
-  { name: "Team", href: "/dashboard/esave/team", icon: Users },
-  { name: "Bank Management", href: "/dashboard/esave/bank", icon: Building2 },
-  { name: "Payout", href: "/dashboard/esave/payout", icon: DollarSign },
-  { name: "Reconciliation", href: "/dashboard/esave/reconciliation", icon: FileCheck },
-  { name: "System Config", href: "/dashboard/esave/system-config", icon: Settings },
+const esaveNavigation: Array<{
+  name: string;
+  href: string;
+  scope: ESaveAdminScope;
+  icon: any;
+}> = [
+  { name: "Health", href: "/dashboard/esave/health", scope: "health", icon: Activity },
+  { name: "Audit", href: "/dashboard/esave/audit", scope: "audit", icon: ShieldCheck },
+  { name: "Rate", href: "/dashboard/esave/rate", scope: "rate", icon: TrendingUp },
+  { name: "Team", href: "/dashboard/esave/team", scope: "team", icon: Users },
+  { name: "Bank Management", href: "/dashboard/esave/bank", scope: "bank_management", icon: Building2 },
+  { name: "Payout", href: "/dashboard/esave/payout", scope: "payout", icon: DollarSign },
+  { name: "Reconciliation", href: "/dashboard/esave/reconciliation", scope: "reconciliation", icon: FileCheck },
+  { name: "System Config", href: "/dashboard/esave/system-config", scope: "system", icon: Settings },
 ];
 
 
@@ -57,33 +71,39 @@ export default function DashboardLayout({
   const { data: session, status } = useSession();
   
   const isESaveMode = pathname.startsWith("/dashboard/esave");
-  const [eSaveScopes, setESaveScopes] = useState<string[] | null>(null);
+  const [eSaveScopes, setESaveScopes] = useState<ESaveAdminScope[] | null>(null);
 
   useEffect(() => {
     if (!isESaveMode) return;
-    const phone = localStorage.getItem("esave_phone");
-    if (!phone) {
-      // If no phone stored, we can't filter scopes. Default to empty or all.
+    const token = getESaveToken();
+    if (!token) {
       setESaveScopes([]);
       return;
     }
 
-    const base = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api/v1";
-    fetch(`${base}/esave-scopes/${encodeURIComponent(phone)}`)
-      .then(res => res.json())
-      .then(data => {
-        if (data && Array.isArray(data.scopes) && data.scopes.length > 0) {
-          setESaveScopes(data.scopes);
-        } else {
-          // If no scopes found, maybe default to showing everything for legacy admins? 
-          // For true RBAC, we should hide everything if they have no scopes.
-          setESaveScopes([]);
+    // Hydrate immediately from the scopes returned by POST /v1/auth/admin/login
+    const cachedScopes = getESaveScopes();
+    setESaveScopes(cachedScopes);
+
+    // Sync latest scopes from eSaveBackend so scope updates take effect without re-login
+    let cancelled = false;
+    esaveFetch("/v1/users/profile")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (cancelled || !json) return;
+        const user = json.data || json;
+        if (Array.isArray(user?.scopes)) {
+          setESaveScopes(user.scopes);
+          setESaveScopesStorage(user.scopes);
         }
       })
-      .catch(err => {
-        console.error("Failed to fetch esave scopes", err);
-        setESaveScopes([]); 
+      .catch((err) => {
+        console.error("Failed to sync eSave scopes", err);
       });
+
+    return () => {
+      cancelled = true;
+    };
   }, [isESaveMode]);
 
   // Find the exact active role from session
@@ -91,20 +111,29 @@ export default function DashboardLayout({
   const activeRoleId = session?.user && (session.user as any).activeRoleId;
   const activeRole = roles.find((r: any) => r.id === activeRoleId) || roles[0];
   const isAdmin = activeRole?.user_role?.toLowerCase() === "administrator" || activeRole?.specialAccess?.toLowerCase().includes("administrator");
+  const canAccessESave =
+    isAdmin ||
+    activeRole?.specialAccess?.toLowerCase().includes("e-save") ||
+    activeRole?.specialAccess?.toLowerCase().includes("esave");
 
-  const filteredESaveNavigation = esaveNavigation.filter(item => {
-    if (item.name === "System Config") {
-      return isAdmin;
-    }
-    if (eSaveScopes === null) return true; // Show while loading
-    if (eSaveScopes.length === 0) return true; // Legacy fallback: if no scopes assigned in DB, assume full access? Or change this to return false for strict access.
-    return eSaveScopes.includes(item.name);
+  const filteredESaveNavigation = esaveNavigation.filter((item) => {
+    if (eSaveScopes === null) return false;
+    return eSaveScopes.includes(item.scope);
   });
 
   const currentNavigation = isESaveMode ? filteredESaveNavigation : navigation;
 
 
-  const handleSignOut = () => signOut({ callbackUrl: '/' });
+  const handleSignOut = async () => {
+    await logoutESave();
+    signOut({ callbackUrl: "/" });
+  };
+
+  const handleSwitchToFincaLite = async () => {
+    setIsAvatarMenuOpen(false);
+    await logoutESave();
+    router.push("/dashboard/workflow");
+  };
 
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isAvatarMenuOpen, setIsAvatarMenuOpen] = useState(false);
@@ -148,15 +177,22 @@ export default function DashboardLayout({
     return () => document.removeEventListener("mousedown", handler);
   }, []);
 
-  // E-Save Token check
+  // E-Save Token & Route Scope Guard
   useEffect(() => {
-    if (isESaveMode) {
-      const token = localStorage.getItem("esave_token");
-      if (!token) {
-        router.push("/dashboard/workflow");
-      }
+    if (!isESaveMode) return;
+    const token = getESaveToken();
+    if (!token) {
+      router.push("/dashboard/workflow");
+      return;
     }
-  }, [isESaveMode, pathname, router]);
+    if (eSaveScopes === null) return;
+
+    const matchedItem = esaveNavigation.find((item) => pathname.startsWith(item.href));
+    if (matchedItem && !eSaveScopes.includes(matchedItem.scope)) {
+      const fallbackRoute = getESaveFirstRoute(eSaveScopes);
+      router.replace(fallbackRoute || "/dashboard/workflow");
+    }
+  }, [isESaveMode, pathname, router, eSaveScopes]);
 
   if (status === "loading") {
     return (
@@ -280,7 +316,7 @@ export default function DashboardLayout({
               <Menu className="w-5 h-5" />
             </button>
             <h1 className="text-xl font-semibold text-gray-800 hidden sm:block">
-              {navigation.find((item) => pathname.startsWith(item.href))?.name || "Dashboard"}
+              {(isESaveMode ? esaveNavigation : navigation).find((item) => pathname.startsWith(item.href))?.name || "Dashboard"}
             </h1>
           </div>
           <div className="flex items-center gap-3">
@@ -359,17 +395,14 @@ export default function DashboardLayout({
                   <div className="border-t border-gray-100 mt-1 pt-1">
                     {isESaveMode && (
                       <button
-                        onClick={() => { 
-                          router.push("/dashboard/workflow"); 
-                          setIsAvatarMenuOpen(false); 
-                        }}
+                        onClick={handleSwitchToFincaLite}
                         className="w-full flex items-center gap-3 px-3 py-2 text-sm text-primary hover:bg-gray-50 transition-colors"
                       >
                         <Building2 className="w-4 h-4" /> Switch to FINCALite
                       </button>
                     )}
                     
-                    {!isESaveMode && isAdmin && (
+                    {!isESaveMode && canAccessESave && (
                       <button
                         onClick={() => { setIsESaveModalOpen(true); setIsAvatarMenuOpen(false); }}
                         className="w-full flex items-center gap-3 px-3 py-2 text-sm text-primary hover:bg-gray-50 transition-colors"

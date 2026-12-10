@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback } from "react";
 import { Loader2, Search, RefreshCw, FileJson, CheckCircle2, XCircle, Activity, Filter, ChevronLeft, ChevronRight } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import { esaveFetch, extractESaveError } from "@/lib/esaveApi";
 
 // Enum Mirrors
 export enum AuditActorType {
@@ -62,25 +63,11 @@ export default function AuditLogDashboard() {
   const [filterAction, setFilterAction] = useState("");
   const [filterStatus, setFilterStatus] = useState<string>("ALL");
   const [filterActorType, setFilterActorType] = useState<string>("ALL");
+  const [startDate, setStartDate] = useState("");
+  const [endDate, setEndDate] = useState("");
 
   // Modal State
   const [selectedLog, setSelectedLog] = useState<AuditLogDto | null>(null);
-
-  const getHeaders = () => {
-    const token = localStorage.getItem("esave_token");
-    return {
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${token}`,
-      "x-device-id": process.env.NEXT_PUBLIC_ESAVE_DEVICE || "web",
-    };
-  };
-
-  const getApiUrl = (path: string) => {
-    const base = process.env.NEXT_PUBLIC_ESAVE_BASE || "";
-    const cleanBase = base.replace(/\/$/, "");
-    const cleanPath = path.replace(/^\//, "");
-    return `${cleanBase}/${cleanPath}`;
-  };
 
   const fetchLogs = useCallback(async (currentPage: number) => {
     setIsLoading(true);
@@ -89,40 +76,40 @@ export default function AuditLogDashboard() {
       const queryParams = new URLSearchParams();
       queryParams.append("page", currentPage.toString());
       queryParams.append("pageSize", pageSize.toString());
-      
+
       if (filterAction.trim()) queryParams.append("action", filterAction.trim());
       if (filterStatus !== "ALL") queryParams.append("status", filterStatus);
       if (filterActorType !== "ALL") queryParams.append("actorType", filterActorType);
+      if (startDate) queryParams.append("startDate", startDate);
+      if (endDate) queryParams.append("endDate", endDate);
 
-      const url = getApiUrl(`/v1/admin/audit-logs?${queryParams.toString()}`);
-
-      const res = await fetch(url, {
-        headers: getHeaders(),
-        cache: "no-store",
-      });
+      const res = await esaveFetch(`/v1/admin/audit-logs?${queryParams.toString()}`);
 
       if (res.status === 401) {
-        localStorage.removeItem("esave_token");
-        window.location.href = "/dashboard/workflow";
         return;
       }
 
-      const responseJson = await res.json();
-      if (!res.ok) throw new Error(responseJson.message || responseJson.description || "Failed to fetch audit logs");
+      const responseJson = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          res.status === 403
+            ? "Access denied: you do not have the Audit admin scope."
+            : extractESaveError(responseJson, "Failed to fetch audit logs")
+        );
+      }
 
       // Extract the PageDto from the GenericResponseDto wrapper
       const payload: PageDto<AuditLogDto> = responseJson.data;
-      
+
       setLogs(payload.data || []);
       setHasNext(payload.hasNext);
       setTotal(payload.total);
-      
     } catch (err: any) {
       setErrorMsg(err.message);
     } finally {
       setIsLoading(false);
     }
-  }, [filterAction, filterStatus, filterActorType]);
+  }, [filterAction, filterStatus, filterActorType, startDate, endDate]);
 
   useEffect(() => {
     fetchLogs(page);
@@ -213,6 +200,31 @@ export default function AuditLogDashboard() {
               </select>
             </div>
             
+            {/* Date Range Filters */}
+            <div className="flex items-center gap-2">
+              <input
+                type="date"
+                aria-label="Start date"
+                value={startDate}
+                onChange={(e) => {
+                  setStartDate(e.target.value);
+                  setPage(1);
+                }}
+                className="h-10 rounded-md border border-gray-200 bg-white px-2.5 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+              />
+              <span className="text-xs text-gray-400">to</span>
+              <input
+                type="date"
+                aria-label="End date"
+                value={endDate}
+                onChange={(e) => {
+                  setEndDate(e.target.value);
+                  setPage(1);
+                }}
+                className="h-10 rounded-md border border-gray-200 bg-white px-2.5 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+              />
+            </div>
+
             <Button onClick={handleSearch} className="bg-primary text-white hover:bg-primary/90">
               Apply
             </Button>
@@ -244,6 +256,8 @@ export default function AuditLogDashboard() {
                   setFilterAction("");
                   setFilterStatus("ALL");
                   setFilterActorType("ALL");
+                  setStartDate("");
+                  setEndDate("");
                   setPage(1);
                 }} 
                 variant="link" 
